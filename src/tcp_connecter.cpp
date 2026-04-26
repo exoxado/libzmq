@@ -43,6 +43,10 @@ zmq::tcp_connecter_t::tcp_connecter_t (class io_thread_t *io_thread_,
     stream_connecter_base_t (
       io_thread_, session_, options_, addr_, delayed_start_),
     _connect_timer_started (false)
+#ifdef ZMQ_HAVE_CARES
+    ,
+    _ares_timer_started (false)
+#endif
 {
     zmq_assert (_addr->protocol == protocol_name::tcp);
 }
@@ -50,6 +54,9 @@ zmq::tcp_connecter_t::tcp_connecter_t (class io_thread_t *io_thread_,
 zmq::tcp_connecter_t::~tcp_connecter_t ()
 {
     zmq_assert (!_connect_timer_started);
+#ifdef ZMQ_HAVE_CARES
+    zmq_assert (!_ares_timer_started);
+#endif
 }
 
 void zmq::tcp_connecter_t::process_term (int linger_)
@@ -59,11 +66,37 @@ void zmq::tcp_connecter_t::process_term (int linger_)
         _connect_timer_started = false;
     }
 
+#ifdef ZMQ_HAVE_CARES
+    _resolver.cancel ();
+#endif
+
     stream_connecter_base_t::process_term (linger_);
+}
+
+void zmq::tcp_connecter_t::in_event ()
+{
+#ifdef ZMQ_HAVE_CARES
+    if (_resolver.active ()) {
+        _resolver.process_in ();
+        if (_resolver.has_result ())
+            handle_dns_result ();
+        return;
+    }
+#endif
+    stream_connecter_base_t::in_event ();
 }
 
 void zmq::tcp_connecter_t::out_event ()
 {
+#ifdef ZMQ_HAVE_CARES
+    if (_resolver.active ()) {
+        _resolver.process_out ();
+        if (_resolver.has_result ())
+            handle_dns_result ();
+        return;
+    }
+#endif
+
     if (_connect_timer_started) {
         cancel_timer (connect_timer_id);
         _connect_timer_started = false;
@@ -97,10 +130,28 @@ void zmq::tcp_connecter_t::out_event ()
 
 void zmq::tcp_connecter_t::timer_event (int id_)
 {
+#ifdef ZMQ_HAVE_CARES
+    if (id_ == ares_timer_id) {
+        _ares_timer_started = false;
+        if (_resolver.active ()) {
+            _resolver.process_timeout ();
+            if (_resolver.has_result ())
+                handle_dns_result ();
+        }
+        return;
+    }
+#endif
     if (id_ == connect_timer_id) {
         _connect_timer_started = false;
-        rm_handle ();
-        close ();
+#ifdef ZMQ_HAVE_CARES
+        if (_resolver.active ()) {
+            _resolver.cancel ();
+        } else
+#endif
+        {
+            rm_handle ();
+            close ();
+        }
         add_reconnect_timer ();
     } else
         stream_connecter_base_t::timer_event (id_);
@@ -108,17 +159,45 @@ void zmq::tcp_connecter_t::timer_event (int id_)
 
 void zmq::tcp_connecter_t::start_connecting ()
 {
+#ifdef ZMQ_HAVE_CARES
+    _resolved_address.clear ();
+
+    //  Extract hostname from the address string.
+    const std::string &addr = _addr->address;
+    const char *name = addr.c_str ();
+    const char *src_delim = strrchr (name, ';');
+    if (src_delim)
+        name = src_delim + 1;
+    const char *port_delim = strrchr (name, ':');
+    zmq_assert (port_delim);
+    std::string host (name, static_cast<size_t> (port_delim - name));
+    if (host.size () >= 2 && host[0] == '[' && host[host.size () - 1] == ']')
+        host = host.substr (1, host.size () - 2);
+
+    _resolver.start (this, host.c_str (), options.ipv6, SOCK_STREAM);
+
+    if (_resolver.has_result ()) {
+        handle_dns_result ();
+    } else {
+        add_connect_timer ();
+    }
+#else
     //  Open the connecting socket.
     const int rc = open ();
+    handle_connect_result (rc);
+#endif
+}
 
+void zmq::tcp_connecter_t::handle_connect_result (int rc_)
+{
     //  Connect may succeed in synchronous manner.
-    if (rc == 0) {
+    if (rc_ == 0) {
         _handle = add_fd (_s);
         out_event ();
     }
 
     //  Connection establishment may be delayed. Poll for its completion.
-    else if (rc == -1 && errno == EINPROGRESS) {
+    else if (rc_ == -1 && errno == EINPROGRESS) {
         _handle = add_fd (_s);
         set_pollout (_handle);
         _socket->event_connect_delayed (
@@ -132,13 +211,17 @@ void zmq::tcp_connecter_t::start_connecting ()
     else {
         if (_s != retired_fd)
             close ();
+        if (_connect_timer_started) {
+            cancel_timer (connect_timer_id);
+            _connect_timer_started = false;
+        }
         add_reconnect_timer ();
     }
 }
 
 void zmq::tcp_connecter_t::add_connect_timer ()
 {
-    if (options.connect_timeout > 0) {
+    if (options.connect_timeout > 0 && !_connect_timer_started) {
         add_timer (options.connect_timeout, connect_timer_id);
         _connect_timer_started = true;
     }
@@ -155,7 +238,14 @@ int zmq::tcp_connecter_t::open ()
 
     _addr->resolved.tcp_addr = new (std::nothrow) tcp_address_t ();
     alloc_assert (_addr->resolved.tcp_addr);
-    _s = tcp_open_socket (_addr->address.c_str (), options, false, true,
+
+    const char *addr_str = _addr->address.c_str ();
+#ifdef ZMQ_HAVE_CARES
+    if (!_resolved_address.empty ())
+        addr_str = _resolved_address.c_str ();
+#endif
+
+    _s = tcp_open_socket (addr_str, options, false, true,
                           _addr->resolved.tcp_addr);
     if (_s == retired_fd) {
         //  TODO we should emit some event in this case!
@@ -284,3 +374,118 @@ bool zmq::tcp_connecter_t::tune_socket (const fd_t fd_)
                    | tune_tcp_maxrt (fd_, options.tcp_maxrt);
     return rc == 0;
 }
+
+// ---------- c-ares async DNS support ----------
+
+#ifdef ZMQ_HAVE_CARES
+
+std::string zmq::tcp_connecter_t::build_resolved_address (const char *ip_,
+                                                           int family_) const
+{
+    const std::string &orig = _addr->address;
+
+    //  Find the source/destination separator.
+    const size_t src_end = orig.rfind (';');
+    std::string prefix;
+    std::string dest;
+    if (src_end != std::string::npos) {
+        prefix = orig.substr (0, src_end + 1); //  includes ';'
+        dest = orig.substr (src_end + 1);
+    } else {
+        dest = orig;
+    }
+
+    //  Find the port (last ':').
+    const size_t port_pos = dest.rfind (':');
+    const std::string port = dest.substr (port_pos); //  includes ':'
+
+    //  Build the resolved address.
+    std::string result = prefix;
+    if (family_ == AF_INET6)
+        result += "[" + std::string (ip_) + "]";
+    else
+        result += ip_;
+    result += port;
+
+    return result;
+}
+
+void zmq::tcp_connecter_t::handle_dns_result ()
+{
+    char ip[INET6_ADDRSTRLEN];
+    int family;
+    const int status = _resolver.get_result (ip, sizeof (ip), &family);
+
+    if (status != ARES_SUCCESS) {
+        _socket->event_connect_delayed (
+          make_unconnected_connect_endpoint_pair (_endpoint), zmq_errno ());
+
+        if (_connect_timer_started) {
+            cancel_timer (connect_timer_id);
+            _connect_timer_started = false;
+        }
+        add_reconnect_timer ();
+        return;
+    }
+
+    //  Build the address string with hostname replaced by the resolved IP.
+    //  The existing open() → tcp_open_socket() → getaddrinfo() path handles
+    //  the re-parse — getaddrinfo on an IP literal returns instantly.
+    _resolved_address = build_resolved_address (ip, family);
+
+    const int rc = open ();
+    handle_connect_result (rc);
+}
+
+//  cares_resolver_t::i_handler implementation — forward to io_object_t.
+
+zmq::tcp_connecter_t::handle_t
+zmq::tcp_connecter_t::cares_add_fd (fd_t fd_)
+{
+    return add_fd (fd_);
+}
+
+void zmq::tcp_connecter_t::cares_rm_fd (handle_t handle_)
+{
+    rm_fd (handle_);
+}
+
+void zmq::tcp_connecter_t::cares_set_pollin (handle_t handle_)
+{
+    set_pollin (handle_);
+}
+
+void zmq::tcp_connecter_t::cares_reset_pollin (handle_t handle_)
+{
+    reset_pollin (handle_);
+}
+
+void zmq::tcp_connecter_t::cares_set_pollout (handle_t handle_)
+{
+    set_pollout (handle_);
+}
+
+void zmq::tcp_connecter_t::cares_reset_pollout (handle_t handle_)
+{
+    reset_pollout (handle_);
+}
+
+void zmq::tcp_connecter_t::cares_add_timer (int timeout_ms_)
+{
+    if (_ares_timer_started) {
+        cancel_timer (ares_timer_id);
+        _ares_timer_started = false;
+    }
+    add_timer (timeout_ms_, ares_timer_id);
+    _ares_timer_started = true;
+}
+
+void zmq::tcp_connecter_t::cares_cancel_timer ()
+{
+    if (_ares_timer_started) {
+        cancel_timer (ares_timer_id);
+        _ares_timer_started = false;
+    }
+}
+
+#endif // ZMQ_HAVE_CARES

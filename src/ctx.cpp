@@ -18,6 +18,10 @@
 #include "reaper.hpp"
 #include "pipe.hpp"
 #include "err.hpp"
+
+#ifdef ZMQ_HAVE_CARES
+#include <ares.h>
+#endif
 #include "msg.hpp"
 #include "random.hpp"
 
@@ -80,6 +84,10 @@ zmq::ctx_t::ctx_t () :
 #ifdef ZMQ_USE_GNUTLS
     gnutls_global_init ();
 #endif
+
+#ifdef ZMQ_HAVE_CARES
+    ares_library_init (ARES_LIB_INIT_ALL);
+#endif
 }
 
 bool zmq::ctx_t::check_tag () const
@@ -119,6 +127,10 @@ zmq::ctx_t::~ctx_t ()
 
 #ifdef ZMQ_USE_GNUTLS
     gnutls_global_deinit ();
+#endif
+
+#ifdef ZMQ_HAVE_CARES
+    ares_library_cleanup ();
 #endif
 
     //  Remove the tag, so that the object is considered dead.

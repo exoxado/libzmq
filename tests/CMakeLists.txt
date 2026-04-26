@@ -75,7 +75,8 @@ set(tests
   test_reconnect_ivl
   test_reconnect_options
   test_tcp_accept_filter
-  test_mock_pub_sub)
+  test_mock_pub_sub
+  test_async_dns)
 
 if(NOT WIN32)
   list(APPEND tests test_security_gssapi test_socks test_connect_null_fuzzer test_bind_null_fuzzer test_connect_fuzzer test_bind_fuzzer)
@@ -338,6 +339,7 @@ endif()
 
 set_tests_properties(test_security_zap PROPERTIES TIMEOUT 60)
 set_tests_properties(test_reconnect_ivl PROPERTIES TIMEOUT 15)
+set_tests_properties(test_async_dns PROPERTIES TIMEOUT 30)
 
 # Check whether all tests in the current folder are present
 file(READ "${CMAKE_CURRENT_LIST_FILE}" CURRENT_LIST_FILE_CONTENT)

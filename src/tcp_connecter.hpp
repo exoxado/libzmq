@@ -7,9 +7,19 @@
 #include "stdint.hpp"
 #include "stream_connecter_base.hpp"
 
+#ifdef ZMQ_HAVE_CARES
+#include "cares_resolver.hpp"
+#include <string>
+#endif
+
 namespace zmq
 {
-class tcp_connecter_t ZMQ_FINAL : public stream_connecter_base_t
+class tcp_connecter_t ZMQ_FINAL
+    : public stream_connecter_base_t
+#ifdef ZMQ_HAVE_CARES
+      ,
+      private cares_resolver_t::i_handler
+#endif
 {
   public:
     //  If 'delayed_start' is true connecter first waits for a while,
@@ -26,14 +36,19 @@ class tcp_connecter_t ZMQ_FINAL : public stream_connecter_base_t
     enum
     {
         connect_timer_id = 2
+#ifdef ZMQ_HAVE_CARES
+        ,
+        ares_timer_id = 3
+#endif
     };
 
     //  Handlers for incoming commands.
     void process_term (int linger_);
 
     //  Handlers for I/O events.
-    void out_event ();
-    void timer_event (int id_);
+    void in_event () ZMQ_OVERRIDE;
+    void out_event () ZMQ_OVERRIDE;
+    void timer_event (int id_) ZMQ_OVERRIDE;
 
     //  Internal function to start the actual connection establishment.
     void start_connecting ();
@@ -53,8 +68,36 @@ class tcp_connecter_t ZMQ_FINAL : public stream_connecter_base_t
     //  Tunes a connected socket.
     bool tune_socket (fd_t fd_);
 
+    //  Handles the result of open() — registers with poller or reconnects.
+    void handle_connect_result (int rc_);
+
     //  True iff a timer has been started.
     bool _connect_timer_started;
+
+#ifdef ZMQ_HAVE_CARES
+    //  Processes a completed DNS result and starts TCP connect.
+    void handle_dns_result ();
+
+    //  Builds the address string with the hostname replaced by the
+    //  resolved IP address.
+    std::string build_resolved_address (const char *ip_, int family_) const;
+
+    //  cares_resolver_t::i_handler implementation.
+    handle_t cares_add_fd (fd_t fd_);
+    void cares_rm_fd (handle_t handle_);
+    void cares_set_pollin (handle_t handle_);
+    void cares_reset_pollin (handle_t handle_);
+    void cares_set_pollout (handle_t handle_);
+    void cares_reset_pollout (handle_t handle_);
+    void cares_add_timer (int timeout_ms_);
+    void cares_cancel_timer ();
+
+    cares_resolver_t _resolver;
+    bool _ares_timer_started;
+
+    //  Resolved address string for the current connect attempt.
+    std::string _resolved_address;
+#endif
 
     ZMQ_NON_COPYABLE_NOR_MOVABLE (tcp_connecter_t)
 };

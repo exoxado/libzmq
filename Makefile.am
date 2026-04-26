@@ -216,6 +216,8 @@ src_libzmq_la_SOURCES = \
 	src/tcp.hpp \
 	src/tcp_address.cpp \
 	src/tcp_address.hpp \
+	src/cares_resolver.cpp \
+	src/cares_resolver.hpp \
 	src/tcp_connecter.cpp \
 	src/tcp_connecter.hpp \
 	src/tcp_listener.cpp \
@@ -372,6 +374,11 @@ src_libzmq_la_CPPFLAGS += ${sodium_CFLAGS}
 src_libzmq_la_LIBADD += ${sodium_LIBS}
 endif
 
+if USE_CARES
+src_libzmq_la_CPPFLAGS += ${CARES_CFLAGS}
+src_libzmq_la_LIBADD += ${CARES_LIBS}
+endif
+
 if HAVE_PGM
 src_libzmq_la_CPPFLAGS += ${pgm_CFLAGS}
 src_libzmq_la_LIBADD += ${pgm_LIBS}
@@ -514,7 +521,8 @@ test_apps = \
 	tests/test_reconnect_ivl \
 	tests/test_mock_pub_sub \
 	tests/test_socket_null \
-	tests/test_tcp_accept_filter
+	tests/test_tcp_accept_filter \
+	tests/test_async_dns
 
 UNITY_CPPFLAGS = -I$(top_srcdir)/external/unity -DUNITY_USE_COMMAND_LINE_ARGS -DUNITY_EXCLUDE_FLOAT
 UNITY_LIBS = $(top_builddir)/external/unity/libunity.a
@@ -841,6 +849,10 @@ tests_test_mock_pub_sub_CPPFLAGS = ${TESTUTIL_CPPFLAGS}
 tests_test_tcp_accept_filter_SOURCES = tests/test_tcp_accept_filter.cpp
 tests_test_tcp_accept_filter_LDADD = ${TESTUTIL_LIBS} src/libzmq.la
 tests_test_tcp_accept_filter_CPPFLAGS = ${TESTUTIL_CPPFLAGS}
+
+tests_test_async_dns_SOURCES = tests/test_async_dns.cpp
+tests_test_async_dns_LDADD = ${TESTUTIL_LIBS} src/libzmq.la
+tests_test_async_dns_CPPFLAGS = ${TESTUTIL_CPPFLAGS}
 
 if HAVE_CURVE
 

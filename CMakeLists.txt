@@ -305,6 +305,20 @@ if(WITH_GSSAPI_KRB5)
   set(HAVE_LIBGSSAPI_KRB5 1)
 endif()
 
+option(WITH_CARES "Use c-ares for non-blocking DNS resolution" OFF)
+if(WITH_CARES)
+  find_package(PkgConfig)
+  pkg_check_modules(CARES libcares)
+  if(CARES_FOUND)
+    message(STATUS "Using c-ares for async DNS resolution")
+    include_directories(${CARES_INCLUDE_DIRS})
+    link_directories(${CARES_LIBRARY_DIRS})
+    set(ZMQ_HAVE_CARES 1)
+  else()
+    message(FATAL_ERROR "c-ares requested but not found (libcares-dev / c-ares-devel)")
+  endif()
+endif()
+
 
 set(SOURCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}")
 
@@ -1000,6 +1014,7 @@ set(cxx-sources
     sub.cpp
     tcp.cpp
     tcp_address.cpp
+    cares_resolver.cpp
     tcp_connecter.cpp
     tcp_listener.cpp
     thread.cpp
@@ -1141,6 +1156,7 @@ set(cxx-sources
     sub.hpp
     tcp.hpp
     tcp_address.hpp
+    cares_resolver.hpp
     tcp_connecter.hpp
     tcp_listener.hpp
     thread.hpp
@@ -1526,6 +1542,10 @@ if(BUILD_SHARED)
     target_link_libraries(libzmq ${GSSAPI_KRB5_LIBRARIES})
   endif()
 
+  if(CARES_FOUND)
+    target_link_libraries(libzmq ${CARES_LIBRARIES})
+  endif()
+
   if(HAVE_WS2_32)
     target_link_libraries(libzmq ws2_32)
   elseif(HAVE_WS2)
@@ -1578,6 +1598,10 @@ if(BUILD_STATIC)
 
   if(WITH_GSSAPI_KRB5)
     target_link_libraries(libzmq-static ${GSSAPI_KRB5_LIBRARIES})
+  endif()
+
+  if(CARES_FOUND)
+    target_link_libraries(libzmq-static ${CARES_LIBRARIES})
   endif()
 
   if(HAVE_WS2_32)
